@@ -1,0 +1,12 @@
+{
+  "catalog": {
+    "totalDramas": 19323,
+    "isComplete": true,
+    "updatedAt": "2026-11-20T19:51:24.073Z"
+  },
+  "enrichment": {
+    "totalEnriched": 5,
+    "failedItems": {},
+    "lastUpdated": "2026-11-20T19:52:03.716Z"
+  }
+}

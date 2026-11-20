@@ -1,0 +1,109 @@
+name: Asianc Data Enrichment Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Limit series to scrape in this run (0 for all pending)'
+        required: false
+        default: '0'
+      stream_mode:
+        description: 'Stream extraction mode (latest / all / none / first-and-last)'
+        required: false
+        default: 'latest'
+      stream_limit:
+        description: 'Max episodes to resolve stream for per series (default 1)'
+        required: false
+        default: '1'
+      max_minutes:
+        description: 'Safety timer in minutes before graceful commit (default 270 = 4.5 hours)'
+        required: false
+        default: '270'
+      max_part_mb:
+        description: 'Max size in MB per partition file before sharding (default 85)'
+        required: false
+        default: '85'
+      auto_continue:
+        description: 'Auto-restart workflow after 5 min cooldown if pending titles remain (true/false)'
+        required: false
+        default: 'true'
+
+jobs:
+  enrich:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.WORKFLOW_PAT || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check / Index Catalog If Needed
+        run: |
+          if [ ! -d "data/catalog" ] || [ -z "$(ls -A data/catalog 2>/dev/null)" ]; then
+            echo "Catalog not found. Running indexer to index all 19,333+ titles..."
+            node src/indexer.js --all
+          else
+            echo "Catalog index already present."
+          fi
+
+      - name: Probe Asianc Connectivity
+        run: node src/probe.js
+
+      - name: Run Detail & Stream Enrichment
+        id: enricher
+        run: |
+          node src/enricher.js \
+            --limit ${{ github.event.inputs.limit || '0' }} \
+            --stream-mode ${{ github.event.inputs.stream_mode || 'latest' }} \
+            --stream-limit ${{ github.event.inputs.stream_limit || '1' }} \
+            --max-minutes ${{ github.event.inputs.max_minutes || '270' }} \
+            --max-part-mb ${{ github.event.inputs.max_part_mb || '85' }}
+
+      - name: Commit and Push Enriched JSON Data
+        if: always()
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --staged --quiet; then
+            echo "No data changes to commit."
+          else
+            git commit -m "chore(asianc): batch enrich series and streams [skip ci]"
+            git pull --rebase origin main || true
+            git push origin main
+          fi
+
+      - name: Evaluate Remaining Titles & Self-Trigger Loop
+        if: success() && (github.event.inputs.auto_continue == 'true' || github.event_name == 'schedule')
+        run: |
+          set +e
+          node src/check-continue.js
+          CONTINUE_EXIT_CODE=$?
+          set -e
+
+          if [ $CONTINUE_EXIT_CODE -eq 0 ]; then
+            echo "Pending series remain! Waiting 5 minutes cooldown before launching next batch..."
+            sleep 300
+            echo "Triggering next enrichment workflow run..."
+            gh workflow run asianc_enrich.yml \
+              -f limit="${{ github.event.inputs.limit || '0' }}" \
+              -f stream_mode="${{ github.event.inputs.stream_mode || 'latest' }}" \
+              -f stream_limit="${{ github.event.inputs.stream_limit || '1' }}" \
+              -f max_minutes="${{ github.event.inputs.max_minutes || '270' }}" \
+              -f max_part_mb="${{ github.event.inputs.max_part_mb || '85' }}" \
+              -f auto_continue="true"
+          else
+            echo "All catalog dramas are fully enriched! Dataset complete."
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_PAT || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
