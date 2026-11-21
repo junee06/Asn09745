@@ -252,14 +252,38 @@ export class HttpClient {
 
     /**
      * Fetches series detail page HTML for a given drama slug or URL.
+     * Safely encodes URI and provides slug-normalization fallback on 404.
      */
     async getDramaDetailHtml(slugOrUrl) {
-        const url = String(slugOrUrl).startsWith('http')
-            ? String(slugOrUrl)
-            : `${BASE_URL}/drama-detail/${String(slugOrUrl).replace(/^\/+/, '')}`;
-        return await this.get(url, {
+        let rawTarget = String(slugOrUrl).replace(/^\/+/, '');
+        let url = rawTarget.startsWith('http')
+            ? rawTarget
+            : `${BASE_URL}/drama-detail/${rawTarget}`;
+
+        const safeUrl = encodeURI(url);
+        let html = await this.get(safeUrl, {
             'Referer': DRAMA_LIST_URL
         });
+
+        // Fallback: If 404 or failed and URL contained spaces, try normalized kebab-case slug
+        if (!html && (url.includes(' ') || url.includes('%20'))) {
+            const rawSlug = url.split('/drama-detail/')[1] || rawTarget;
+            const normalizedSlug = decodeURIComponent(rawSlug)
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '');
+
+            if (normalizedSlug && normalizedSlug !== rawSlug) {
+                const fallbackUrl = `${BASE_URL}/drama-detail/${normalizedSlug}`;
+                try {
+                    html = await this.get(fallbackUrl, {
+                        'Referer': DRAMA_LIST_URL
+                    });
+                } catch {}
+            }
+        }
+
+        return html;
     }
 
     /**
