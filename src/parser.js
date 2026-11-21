@@ -157,15 +157,31 @@ export function parseDramaDetail(html, canonicalUrl = '') {
 
     const slug = canonicalUrl ? canonicalUrl.replace(/^.*\/drama-detail\//, '').replace(/\/$/, '').trim() : '';
 
+    // 0. Parse Schema.org JSON-LD structured metadata
+    let jsonLdSeries = null;
+    const jsonLdMatches = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+    for (const jm of jsonLdMatches) {
+        try {
+            const parsed = JSON.parse(jm[1]);
+            if (Array.isArray(parsed)) {
+                const found = parsed.find(item => item && (item['@type'] === 'TVSeries' || item['@type'] === 'Movie' || item['@type'] === 'VideoObject'));
+                if (found) { jsonLdSeries = found; break; }
+            } else if (parsed && (parsed['@type'] === 'TVSeries' || parsed['@type'] === 'Movie' || parsed['@type'] === 'VideoObject')) {
+                jsonLdSeries = parsed;
+                break;
+            }
+        } catch {}
+    }
+
     // Title
     const titleMatch = html.match(/<div class=["']info["'][^>]*>[\s\S]*?<h1[^>]*>([\s\S]*?)<\/h1>/i) ||
                        html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    const title = titleMatch ? cleanText(titleMatch[1]) : '';
+    const title = titleMatch ? cleanText(titleMatch[1]) : (cleanText(jsonLdSeries?.name) || '');
 
     // Poster URL
     const posterMatch = html.match(/<div class=["']thumb["'][^>]*>[\s\S]*?<img[^>]*src=["']([^"']+)["']/i) ||
                         html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
-    const posterUrl = posterMatch ? posterMatch[1].trim() : null;
+    const posterUrl = posterMatch ? posterMatch[1].trim() : (jsonLdSeries?.image || null);
 
     // Other names
     let otherNames = [];
@@ -182,6 +198,9 @@ export function parseDramaDetail(html, canonicalUrl = '') {
     if (descMatch) {
         synopsis = cleanText(descMatch[1]);
     }
+    if (!synopsis && jsonLdSeries?.description) {
+        synopsis = cleanText(jsonLdSeries.description);
+    }
 
     // Metadata extraction helper
     const extractMeta = (label) => {
@@ -196,7 +215,7 @@ export function parseDramaDetail(html, canonicalUrl = '') {
     const contentRating = extractMeta('Content Rating');
     const airsOn = extractMeta('Airs On');
     const producer = extractMeta('Producer');
-    const country = extractMeta('Country');
+    const country = extractMeta('Country') || jsonLdSeries?.countryOfOrigin?.name || null;
     const status = extractMeta('Status');
     const releasedYearStr = extractMeta('Released');
     const releaseYear = releasedYearStr ? (parseInt(releasedYearStr, 10) || null) : null;
@@ -209,28 +228,49 @@ export function parseDramaDetail(html, canonicalUrl = '') {
             .map(m => cleanText(m[1]))
             .filter(Boolean);
     }
-
-    // Trailer URL (extract from <div class="trailer">...<iframe src="...">, JSON-LD, or YouTube iframe)
-    let trailerUrl = null;
-    const trailerBlockMatch = html.match(/<div[^>]*class=["'][^"']*trailer[^"']*["'][\s\S]*?<iframe[^>]*src=["']([^"']+)["']/i);
-    if (trailerBlockMatch) {
-        trailerUrl = trailerBlockMatch[1].trim();
+    if (genres.length === 0 && Array.isArray(jsonLdSeries?.genre)) {
+        genres = jsonLdSeries.genre.map(g => cleanText(g)).filter(Boolean);
     }
+
+    // Trailer URL (Priority: JSON-LD trailer.embedUrl -> DOM class="trailer" iframe -> YouTube embed)
+    let trailerUrl = jsonLdSeries?.trailer?.embedUrl || null;
+
     if (!trailerUrl) {
-        const jsonLdTrailer = html.match(/"trailer"\s*:\s*\{[\s\S]*?"embedUrl"\s*:\s*"([^"]+)"/i);
-        if (jsonLdTrailer) {
-            trailerUrl = jsonLdTrailer[1].trim();
+        const trailerPos = html.toLowerCase().indexOf('class="trailer"');
+        if (trailerPos !== -1) {
+            const trailerSection = html.substring(trailerPos, trailerPos + 600);
+            const ifrMatch = trailerSection.match(/<iframe[^>]*src=["']([^"']+)["']/i);
+            if (ifrMatch) {
+                trailerUrl = ifrMatch[1].trim();
+            }
         }
     }
+
     if (!trailerUrl) {
-        const anyYtMatch = html.match(/<iframe[^>]*src=["']((?:https?:)?\/\/(?:www\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/[^"']+)["']/i);
+        const anyYtMatch = html.match(/<iframe[^>]*src=["']((?:https?:)?\/\/(?:www\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/(?:embed\/)?[^"']+)["']/i);
         if (anyYtMatch) {
             trailerUrl = anyYtMatch[1].trim();
         }
     }
+
     if (trailerUrl && trailerUrl.startsWith('//')) {
         trailerUrl = `https:${trailerUrl}`;
     }
+
+    // Cast, crew & rating from JSON-LD
+    const actors = Array.isArray(jsonLdSeries?.actor)
+        ? jsonLdSeries.actor.map(a => cleanText(a.name)).filter(Boolean)
+        : [];
+    const directors = Array.isArray(jsonLdSeries?.director)
+        ? jsonLdSeries.director.map(d => cleanText(d.name)).filter(Boolean)
+        : [];
+    const rating = jsonLdSeries?.aggregateRating?.ratingValue
+        ? parseFloat(jsonLdSeries.aggregateRating.ratingValue)
+        : null;
+    const ratingCount = jsonLdSeries?.aggregateRating?.ratingCount
+        ? parseInt(jsonLdSeries.aggregateRating.ratingCount, 10)
+        : null;
+    const datePublished = jsonLdSeries?.datePublished || null;
 
     // Episodes list (from ul.list-episode)
     const episodes = [];
@@ -293,6 +333,11 @@ export function parseDramaDetail(html, canonicalUrl = '') {
         original_network: producer,
         genres,
         trailer_url: trailerUrl,
+        directors,
+        actors,
+        rating,
+        rating_count: ratingCount,
+        date_published: datePublished,
         episodes
     };
 }
