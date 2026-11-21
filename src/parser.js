@@ -23,65 +23,126 @@ export function cleanText(str) {
 }
 
 /**
- * Parses all 19,333+ drama cards from the single /drama-list catalog page.
+ * Parses drama cards from character listing pages (e.g. char-start-a.html)
+ * or filter listing pages (/drama-list).
  */
 export function parseCatalogItems(html) {
     if (!html) return [];
     const items = [];
-    const itemRegex = /<li[^>]*class=["']([^"']*filter-item[^"']*)["'][^>]*data-genre=["']?(\[[^"'>]*\])?["']?[^>]*>([\s\S]*?)<\/li>/gi;
+    const seenSlugs = new Set();
 
-    for (const match of html.matchAll(itemRegex)) {
+    // Strategy 1: Check for filter-item cards (from /drama-list if present)
+    const filterLiRegex = /<li[^>]*class=["']([^"']*filter-item[^"']*)["'][^>]*data-genre=["']?(\[[^"'>]*\])?["']?[^>]*>([\s\S]*?)<\/li>/gi;
+    let foundFilterItems = false;
+
+    for (const match of html.matchAll(filterLiRegex)) {
+        foundFilterItems = true;
         const classNames = match[1] || '';
         const rawGenres = match[2] || '[]';
         const innerHtml = match[3] || '';
 
-        // Extract URL & title
         const aMatch = innerHtml.match(/<a[^>]*href=["']([^"']*\/drama-detail\/[^"']+)["'][^>]*title=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/i) ||
                       innerHtml.match(/<a[^>]*href=["']([^"']*\/drama-detail\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
         if (!aMatch) continue;
 
         const href = aMatch[1].trim();
         const slug = href.replace(/^.*\/drama-detail\//, '').replace(/\/$/, '').trim();
-        if (!slug) continue;
+        if (!slug || seenSlugs.has(slug)) continue;
+        seenSlugs.add(slug);
 
-        const title = cleanText(aMatch[2] || aMatch[3]);
-        const fullUrl = href.startsWith('http') ? href : `${BASE_URL}${href.startsWith('/') ? '' : '/'}${href}`;
-
-        // Extract year
-        const yearMatch = innerHtml.match(/<span class=["']year["'][^>]*>(\d{4})<\/span>/i) ||
+        const rawTitle = cleanText(aMatch[2] || aMatch[3]);
+        const yearMatch = rawTitle.match(/\((\d{4})\)$/) ||
+                          innerHtml.match(/<span class=["']year["'][^>]*>(\d{4})<\/span>/i) ||
                           classNames.match(/year_(\d{4})/i);
         const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
+        const cleanTitle = rawTitle.replace(/\s*\(\d{4}\)$/, '').trim() || rawTitle;
 
-        // Extract country
         const countryMatch = classNames.match(/country_(\d+)/i);
         const countryId = countryMatch ? countryMatch[1] : null;
         const country = countryId && COUNTRY_MAP[countryId] ? COUNTRY_MAP[countryId] : null;
 
-        // Extract status
         const isCompleted = classNames.includes('status_completed');
         const isOngoing = classNames.includes('status_ongoing');
         const status = isOngoing ? 'Ongoing' : (isCompleted ? 'Completed' : null);
 
-        // Extract genres
         let genreIds = [];
         try {
             genreIds = JSON.parse(rawGenres);
         } catch {}
-        const genres = Array.isArray(genreIds) 
+        const genres = Array.isArray(genreIds)
             ? genreIds.map(gid => GENRE_MAP[String(gid)]).filter(Boolean)
             : [];
+
+        const imgMatch = innerHtml.match(/<img[^>]*data-original=["']([^"']+)["']/i) ||
+                         innerHtml.match(/<img[^>]*src=["']([^"']+)["']/i);
+        let posterUrl = imgMatch ? imgMatch[1].trim() : null;
+        if (posterUrl && posterUrl.includes('background.jpg')) posterUrl = null;
+
+        const fullUrl = href.startsWith('http') ? href : `${BASE_URL}${href.startsWith('/') ? '' : '/'}${href}`;
 
         items.push({
             id: slug,
             slug,
-            title,
+            title: cleanTitle,
+            original_title: rawTitle,
             url: fullUrl,
+            poster_url: posterUrl,
             year,
             country_id: countryId ? parseInt(countryId, 10) : null,
             country,
             status,
             genre_ids: genreIds,
             genres
+        });
+    }
+
+    if (foundFilterItems && items.length > 0) {
+        return items;
+    }
+
+    // Strategy 2: Parse standard list-episode-item <li> cards (char-start-{char}.html pages)
+    const mainUlMatch = html.match(/<ul[^>]*class=["'][^"']*list-episode-item[^"']*["'][^>]*>([\s\S]*?)<\/ul>/i);
+    const scopeHtml = mainUlMatch ? mainUlMatch[1] : html;
+
+    const cardLiRegex = /<li[^>]*>([\s\S]*?)<\/li>/gi;
+    for (const match of scopeHtml.matchAll(cardLiRegex)) {
+        const liContent = match[1];
+        if (!liContent.includes('/drama-detail/')) continue;
+
+        const aMatch = liContent.match(/<a[^>]*href=["']([^"']*\/drama-detail\/[^"']+)["'][^>]*title=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/i) ||
+                      liContent.match(/<a[^>]*href=["']([^"']*\/drama-detail\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+        if (!aMatch) continue;
+
+        const href = aMatch[1].trim();
+        const slug = href.replace(/^.*\/drama-detail\//, '').replace(/\/$/, '').trim();
+        if (!slug || seenSlugs.has(slug)) continue;
+        seenSlugs.add(slug);
+
+        const titleText = cleanText(aMatch[2] || liContent.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i)?.[1] || aMatch[3]);
+        const yearMatch = titleText.match(/\((\d{4})\)$/) || liContent.match(/<span class=["']year["'][^>]*>(\d{4})<\/span>/i);
+        const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
+        const cleanTitle = titleText.replace(/\s*\(\d{4}\)$/, '').trim() || titleText;
+
+        const imgMatch = liContent.match(/<img[^>]*data-original=["']([^"']+)["']/i) ||
+                         liContent.match(/<img[^>]*src=["']([^"']+)["']/i);
+        let posterUrl = imgMatch ? imgMatch[1].trim() : null;
+        if (posterUrl && posterUrl.includes('background.jpg')) posterUrl = null;
+
+        const fullUrl = href.startsWith('http') ? href : `${BASE_URL}${href.startsWith('/') ? '' : '/'}${href}`;
+
+        items.push({
+            id: slug,
+            slug,
+            title: cleanTitle,
+            original_title: titleText,
+            url: fullUrl,
+            poster_url: posterUrl,
+            year,
+            country_id: null,
+            country: null,
+            status: null,
+            genre_ids: [],
+            genres: []
         });
     }
 
@@ -149,10 +210,27 @@ export function parseDramaDetail(html, canonicalUrl = '') {
             .filter(Boolean);
     }
 
-    // Trailer
-    const trailerMatch = html.match(/<iframe[^>]*class=["'][^"']*trailer[^"']*["'][^>]*src=["']([^"']+)["']/i) ||
-                         html.match(/<a[^>]*href=["'](https?:\/\/(?:www\.)?youtube\.com\/[^\s"']+)["'][^>]*>/i);
-    const trailerUrl = trailerMatch ? trailerMatch[1].trim() : null;
+    // Trailer URL (extract from <div class="trailer">...<iframe src="...">, JSON-LD, or YouTube iframe)
+    let trailerUrl = null;
+    const trailerBlockMatch = html.match(/<div[^>]*class=["'][^"']*trailer[^"']*["'][\s\S]*?<iframe[^>]*src=["']([^"']+)["']/i);
+    if (trailerBlockMatch) {
+        trailerUrl = trailerBlockMatch[1].trim();
+    }
+    if (!trailerUrl) {
+        const jsonLdTrailer = html.match(/"trailer"\s*:\s*\{[\s\S]*?"embedUrl"\s*:\s*"([^"]+)"/i);
+        if (jsonLdTrailer) {
+            trailerUrl = jsonLdTrailer[1].trim();
+        }
+    }
+    if (!trailerUrl) {
+        const anyYtMatch = html.match(/<iframe[^>]*src=["']((?:https?:)?\/\/(?:www\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/[^"']+)["']/i);
+        if (anyYtMatch) {
+            trailerUrl = anyYtMatch[1].trim();
+        }
+    }
+    if (trailerUrl && trailerUrl.startsWith('//')) {
+        trailerUrl = `https:${trailerUrl}`;
+    }
 
     // Episodes list (from ul.list-episode)
     const episodes = [];

@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import {
     BASE_URL,
     DRAMA_LIST_URL,
+    getDramaListCharUrl,
     HEADERS,
     DEFAULT_DELAY_MS,
     TIMEOUT_MS,
@@ -231,7 +232,17 @@ export class HttpClient {
     }
 
     /**
-     * Fetches the complete catalog HTML from /drama-list (contains all 19,333+ titles).
+     * Fetches the catalog HTML for a specific letter/character (# or a-z).
+     */
+    async getDramaListCharHtml(char) {
+        const url = getDramaListCharUrl(char);
+        return await this.get(url, {
+            'Referer': DRAMA_LIST_URL
+        });
+    }
+
+    /**
+     * Fetches the preview catalog HTML from /drama-list.
      */
     async getDramaListHtml() {
         return await this.get(DRAMA_LIST_URL, {
@@ -270,15 +281,6 @@ export class HttpClient {
      */
     async getEmbedHtml(embedUrl, referer = BASE_URL) {
         return await this.get(embedUrl, {
-            'Referer': referer
-        });
-    }
-
-    /**
-     * Fetches 3rd player HTML (e.g. vidbasic.top/3rdplayer.html).
-     */
-    async get3rdPlayerHtml(playerUrl, referer = 'https://vidbasic.top/') {
-        return await this.get(playerUrl, {
             'Referer': referer
         });
     }

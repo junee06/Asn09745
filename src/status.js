@@ -115,6 +115,7 @@ export function runStatus() {
             const pct = totalCatalog > 0 ? ((totalEnr / totalCatalog) * 100).toFixed(1) : '0.0';
 
             console.log(`  - Catalog Done:     ${cp.catalog?.isComplete ? '✅ YES' : '⏳ IN PROGRESS'}`);
+            console.log(`  - Catalog Chars:    ${cp.catalog?.completedChars ? `${cp.catalog.completedChars.length} / 27` : 'N/A'}`);
             console.log(`  - Indexed Titles:   ${totalCatalog}`);
             console.log(`  - Enriched Titles:  ${totalEnr}`);
             console.log(`  - Enrichment Done:  ${pct}%`);

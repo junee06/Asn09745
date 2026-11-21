@@ -182,8 +182,8 @@ async function attachEpisodeStreams(dossier, opts, client) {
             const streamInfo = await resolveEpisodeStream(ep.url, client);
             if (streamInfo) {
                 ep.stream = {
-                    primary_embed_url: streamInfo.primary_embed_url,
-                    primary_m3u8: streamInfo.primary_m3u8,
+                    primary_iframe: streamInfo.primary_iframe,
+                    download_url: streamInfo.download_url,
                     servers: streamInfo.servers
                 };
             }

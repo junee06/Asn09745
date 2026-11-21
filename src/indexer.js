@@ -1,7 +1,7 @@
 /**
  * Asianc.id Catalog Indexer
- * Crawls https://asianc.id/drama-list
- * Indexes all 19,333+ titles with release year, country, status, and mapped genres.
+ * Crawls all 27 character listing pages (char-start-{char}.html: #/other, A-Z).
+ * Captures all 25,000+ drama titles without omitting any titles.
  * Auto-partitions output into <75 MB files (data/catalog/asianc_catalog_part1.json).
  */
 
@@ -14,15 +14,19 @@ import {
     CATALOG_DIR,
     CHECKPOINT_PATH,
     DEFAULT_DELAY_MS,
-    DEFAULT_COOLDOWN_MS
+    DEFAULT_COOLDOWN_MS,
+    CATALOG_CHARS,
+    getDramaListCharUrl
 } from './config.js';
 
 function parseArgs() {
     const args = process.argv.slice(2);
     const options = {
         isTest: false,
+        resume: false,
+        targetChar: null,
         limit: Infinity,
-        delayMs: DEFAULT_DELAY_MS,
+        delayMs: 350,
         cooldownMs: DEFAULT_COOLDOWN_MS
     };
 
@@ -30,11 +34,17 @@ function parseArgs() {
         if (args[i] === '--test') {
             options.isTest = true;
             options.limit = 10;
+        } else if (args[i] === '--resume') {
+            options.resume = true;
+        } else if ((args[i] === '--char' || args[i] === '-c') && args[i + 1]) {
+            const c = args[i + 1].toLowerCase().trim();
+            options.targetChar = c === '#' ? 'other' : c;
+            i++;
         } else if (args[i] === '--limit' && args[i + 1]) {
             options.limit = parseInt(args[i + 1], 10);
             i++;
         } else if (args[i] === '--all') {
-            options.limit = Infinity;
+            options.targetChar = null;
         } else if (args[i] === '--delay' && args[i + 1]) {
             options.delayMs = parseInt(args[i + 1], 10);
             i++;
@@ -59,6 +69,7 @@ function loadCheckpoint() {
     return {
         catalog: {
             totalDramas: 0,
+            completedChars: [],
             isComplete: false,
             updatedAt: null
         },
@@ -79,6 +90,35 @@ function saveCheckpoint(state) {
     fs.renameSync(tempPath, CHECKPOINT_PATH);
 }
 
+/**
+ * Loads existing catalog partitions from disk into a map.
+ */
+function loadExistingCatalogMap() {
+    const map = new Map();
+    if (!fs.existsSync(CATALOG_DIR)) return map;
+
+    const files = fs.readdirSync(CATALOG_DIR);
+    const partFiles = files
+        .filter(f => /^asianc_catalog_part\d+\.json$/.test(f))
+        .sort();
+
+    for (const file of partFiles) {
+        const filePath = path.join(CATALOG_DIR, file);
+        try {
+            const items = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+            if (Array.isArray(items)) {
+                for (const item of items) {
+                    if (item.slug) map.set(item.slug, item);
+                }
+            }
+        } catch (err) {
+            console.error(`[Indexer] Could not load ${file}:`, err.message);
+        }
+    }
+
+    return map;
+}
+
 export async function runIndexer() {
     const opts = parseArgs();
     const client = new HttpClient({ delayMs: opts.delayMs, cooldownMs: opts.cooldownMs });
@@ -88,82 +128,118 @@ export async function runIndexer() {
     }
 
     const checkpoint = loadCheckpoint();
-    const testOutputFile = path.join(CATALOG_DIR, 'asianc_catalog_test.json');
+    if (!checkpoint.catalog) {
+        checkpoint.catalog = {
+            totalDramas: 0,
+            completedChars: [],
+            isComplete: false,
+            updatedAt: null
+        };
+    }
+    const completedCharsSet = new Set(Array.isArray(checkpoint.catalog.completedChars) ? checkpoint.catalog.completedChars : []);
+
+    // Determine characters to process
+    let targetChars = [];
+    if (opts.targetChar) {
+        targetChars = [opts.targetChar];
+    } else if (opts.isTest) {
+        targetChars = ['other'];
+    } else if (opts.resume) {
+        targetChars = CATALOG_CHARS.filter(c => !completedCharsSet.has(c));
+    } else {
+        targetChars = [...CATALOG_CHARS];
+    }
+
+    const catalogMap = opts.isTest ? new Map() : loadExistingCatalogMap();
 
     console.log(`\n======================================================`);
     console.log(`         🚀 ASIANC.ID CATALOG INDEXER                 `);
     console.log(`======================================================`);
-    console.log(`- Mode:       ${opts.isTest ? 'TEST (10 titles)' : 'FULL CRAWL'}`);
-    console.log(`- Endpoint:   https://asianc.id/drama-list`);
+    console.log(`- Mode:       ${opts.isTest ? 'TEST (10 titles)' : (opts.resume ? 'RESUME' : 'FULL CRAWL')}`);
+    console.log(`- Characters: ${targetChars.join(', ')} (${targetChars.length} total)`);
     console.log(`- Delay:      ${opts.delayMs} ms`);
     console.log(`- Cooldown:   ${(opts.cooldownMs / 60000).toFixed(1)} mins`);
+    console.log(`- Loaded:     ${catalogMap.size} existing unique titles`);
     console.log(`- Storage:    ${opts.isTest ? 'asianc_catalog_test.json' : 'Auto-partitioned (<75 MB)'}`);
     console.log(`======================================================\n`);
 
     const startTime = Date.now();
+    const testOutputFile = path.join(CATALOG_DIR, 'asianc_catalog_test.json');
 
-    console.log('[Indexer] 🌐 Fetching complete drama list from https://asianc.id/drama-list...');
-    const html = await client.getDramaListHtml();
-    if (!html) {
-        throw new Error('Failed to retrieve catalog HTML from https://asianc.id/drama-list');
-    }
-
-    console.log(`[Indexer] 📄 Received ${html.length} bytes. Parsing drama cards...`);
-    const allParsed = parseCatalogItems(html);
-    console.log(`[Indexer] 🔍 Found ${allParsed.length} drama cards.`);
-
-    // Deduplicate by slug
-    const catalogMap = new Map();
-    for (const item of allParsed) {
-        if (!catalogMap.has(item.slug)) {
-            catalogMap.set(item.slug, item);
+    // Graceful interrupt handling (Ctrl+C)
+    const handleInterrupt = () => {
+        console.log('\n\n💾 Interrupted! Saving catalog partitions & checkpoint before exit...');
+        if (!opts.isTest) {
+            saveCatalogPartitions(CATALOG_DIR, Array.from(catalogMap.values()));
+            checkpoint.catalog.totalDramas = catalogMap.size;
+            checkpoint.catalog.completedChars = Array.from(completedCharsSet);
+            checkpoint.catalog.updatedAt = new Date().toISOString();
+            saveCheckpoint(checkpoint);
         }
-    }
+        console.log('✅ Progress safely saved. Resume anytime with: node src/indexer.js --resume\n');
+        process.exit(0);
+    };
+    process.on('SIGINT', handleInterrupt);
 
-    let items = Array.from(catalogMap.values());
-    if (opts.limit < items.length) {
-        items = items.slice(0, opts.limit);
-    }
+    for (let i = 0; i < targetChars.length; i++) {
+        const char = targetChars[i];
+        const charUrl = getDramaListCharUrl(char);
+        const charStartTime = Date.now();
 
-    // Save to disk
-    if (opts.isTest) {
-        saveJsonFile(testOutputFile, items);
-        console.log(`[Indexer] 💾 Saved ${items.length} test titles to ${path.basename(testOutputFile)}`);
-    } else {
-        saveCatalogPartitions(CATALOG_DIR, items);
-        console.log(`[Indexer] 💾 Saved ${items.length} titles across partitioned catalog files in data/catalog/`);
+        console.log(`[Char ${char.toUpperCase()} (${i + 1}/${targetChars.length})] 🌐 Fetching ${charUrl}...`);
+        let html = null;
+        try {
+            html = await client.getDramaListCharHtml(char);
+        } catch (err) {
+            console.error(`[Char ${char.toUpperCase()}] ❌ Network error: ${err.message}`);
+            continue;
+        }
 
-        checkpoint.catalog = {
-            totalDramas: items.length,
-            isComplete: true,
-            updatedAt: new Date().toISOString()
-        };
+        if (!html) {
+            console.warn(`[Char ${char.toUpperCase()}] ⚠️ No HTML returned.`);
+            continue;
+        }
+
+        const cards = parseCatalogItems(html);
+        let newCount = 0;
+        for (const card of cards) {
+            if (!catalogMap.has(card.slug)) {
+                catalogMap.set(card.slug, card);
+                newCount++;
+            }
+        }
+
+        completedCharsSet.add(char);
+        const charElapsed = ((Date.now() - charStartTime) / 1000).toFixed(2);
+        console.log(`[Char ${char.toUpperCase()} (${i + 1}/${targetChars.length})] ✅ +${cards.length} cards (${newCount} new, Total: ${catalogMap.size}) | ${charElapsed}s`);
+
+        if (opts.isTest) {
+            let testItems = Array.from(catalogMap.values());
+            if (opts.limit < testItems.length) testItems = testItems.slice(0, opts.limit);
+            saveJsonFile(testOutputFile, testItems);
+            console.log(`[Indexer] 💾 Saved ${testItems.length} test titles to ${path.basename(testOutputFile)}`);
+            break;
+        }
+
+        // Save after each character to ensure no progress is lost
+        saveCatalogPartitions(CATALOG_DIR, Array.from(catalogMap.values()));
+        checkpoint.catalog.totalDramas = catalogMap.size;
+        checkpoint.catalog.completedChars = Array.from(completedCharsSet);
+        checkpoint.catalog.isComplete = completedCharsSet.size === CATALOG_CHARS.length;
+        checkpoint.catalog.updatedAt = new Date().toISOString();
         saveCheckpoint(checkpoint);
     }
 
-    // Aggregate statistics
-    const countryCounts = new Map();
-    const statusCounts = new Map();
-    for (const item of items) {
-        const c = item.country || 'Unknown';
-        countryCounts.set(c, (countryCounts.get(c) || 0) + 1);
-        const s = item.status || 'Unknown';
-        statusCounts.set(s, (statusCounts.get(s) || 0) + 1);
-    }
+    process.removeListener('SIGINT', handleInterrupt);
 
-    const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
+    const totalItems = Array.from(catalogMap.values());
+    const totalElapsed = ((Date.now() - startTime) / 1000).toFixed(2);
+
     console.log(`\n======================================================`);
     console.log(`[Indexer] 🎉 Catalog Indexing Complete!`);
-    console.log(`- Total Titles Indexed: ${items.length}`);
-    console.log(`- Total Elapsed:        ${elapsed}s`);
-    console.log(`- By Country:`);
-    for (const [c, count] of Array.from(countryCounts.entries()).sort((a, b) => b[1] - a[1])) {
-        console.log(`  * ${c}: ${count}`);
-    }
-    console.log(`- By Status:`);
-    for (const [s, count] of statusCounts) {
-        console.log(`  * ${s}: ${count}`);
-    }
+    console.log(`- Total Titles Indexed: ${totalItems.length}`);
+    console.log(`- Characters Done:     ${completedCharsSet.size} / ${CATALOG_CHARS.length}`);
+    console.log(`- Total Elapsed:        ${totalElapsed}s`);
     console.log(`======================================================\n`);
 }
 

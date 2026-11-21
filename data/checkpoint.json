@@ -1,12 +1,41 @@
 {
   "catalog": {
-    "totalDramas": 19323,
+    "totalDramas": 29453,
     "isComplete": true,
-    "updatedAt": "2026-11-20T19:51:24.073Z"
+    "updatedAt": "2026-11-21T06:02:09.874Z",
+    "completedChars": [
+      "other",
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+      "g",
+      "h",
+      "i",
+      "j",
+      "k",
+      "l",
+      "m",
+      "n",
+      "o",
+      "p",
+      "q",
+      "r",
+      "s",
+      "t",
+      "u",
+      "v",
+      "w",
+      "x",
+      "y",
+      "z"
+    ]
   },
   "enrichment": {
-    "totalEnriched": 5,
+    "totalEnriched": 10,
     "failedItems": {},
-    "lastUpdated": "2026-11-20T19:52:03.716Z"
+    "lastUpdated": "2026-11-21T06:02:58.926Z"
   }
 }

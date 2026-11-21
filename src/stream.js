@@ -1,36 +1,13 @@
 /**
- * Asianc.id Episode Stream Sources & Direct HLS M3U8 Decryptor
- * Resolves all streaming servers and decrypts AES-256-CBC encrypted master .m3u8 playlists.
+ * Asianc.id Episode Stream & Download Iframe Sources Extractor
+ * Extracts permanent player iframe embeds and download mirrors for each episode.
  */
 
-import crypto from 'node:crypto';
 import { HttpClient } from './client.js';
-import {
-    BASE_URL,
-    VIDBASIC_AES_KEY,
-    VIDBASIC_AES_IV
-} from './config.js';
+import { BASE_URL } from './config.js';
 
 /**
- * Decrypts AES-256-CBC cipher data from VidBasic player into direct .m3u8 stream URL.
- */
-export function decryptVidBasic(cryptoValue, key = VIDBASIC_AES_KEY, iv = VIDBASIC_AES_IV) {
-    if (!cryptoValue) return null;
-    try {
-        const keyBuf = Buffer.from(key, 'utf8');
-        const ivBuf = Buffer.from(iv, 'utf8');
-        const decipher = crypto.createDecipheriv('aes-256-cbc', keyBuf, ivBuf);
-        let decrypted = decipher.update(cryptoValue, 'base64', 'utf8');
-        decrypted += decipher.final('utf8');
-        return decrypted.trim();
-    } catch (err) {
-        console.warn(`[Stream] Decryption error: ${err.message}`);
-        return null;
-    }
-}
-
-/**
- * Resolves all streaming servers and direct HLS .m3u8 streams for an Asianc episode.
+ * Resolves all stream & download iframe sources for an Asianc episode.
  */
 export async function resolveEpisodeStream(episodeSlugOrUrl, client = new HttpClient()) {
     let url = String(episodeSlugOrUrl);
@@ -43,7 +20,7 @@ export async function resolveEpisodeStream(episodeSlugOrUrl, client = new HttpCl
     const numMatch = episodeSlug.match(/-episode-(\d+)/i);
     const episodeNumber = numMatch ? parseInt(numMatch[1], 10) : null;
 
-    // 1. Fetch Episode HTML
+    // 1. Fetch Episode Page HTML
     const epHtml = await client.getEpisodeHtml(url);
     if (!epHtml) {
         throw new Error(`Could not fetch episode HTML from ${url}`);
@@ -61,85 +38,81 @@ export async function resolveEpisodeStream(episodeSlugOrUrl, client = new HttpCl
         primaryEmbedUrl = `https:${primaryEmbedUrl}`;
     }
 
-    // Extract servers listed directly on episode page (muti_link)
-    const pageServerMatches = [...epHtml.matchAll(/<li[^>]*class=["']([^"']*)["'][^>]*data-video=["']([^"']+)["'][^>]*>([\s\S]*?)<\/li>/gi)];
+    // Extract download link if present and not "#"
+    let downloadUrl = null;
+    const downloadMatch = epHtml.match(/<li[^>]*class=["'][^"']*download[^"']*["'][^>]*>[\s\S]*?<a[^>]*href=["']([^"']+)["']/i) ||
+                          epHtml.match(/<a[^>]*class=["'][^"']*download[^"']*["'][^>]*href=["']([^"']+)["']/i);
+    if (downloadMatch && downloadMatch[1] && downloadMatch[1] !== '#' && !downloadMatch[1].startsWith('javascript:')) {
+        downloadUrl = downloadMatch[1].startsWith('//') ? `https:${downloadMatch[1]}` : downloadMatch[1];
+    }
 
-    let primaryM3u8 = null;
     const servers = [];
-    const subtitles = [];
 
-    // 2. Fetch Embed Player HTML to uncover all mirrors & encrypted stream
+    // Always include Standard Server
     if (primaryEmbedUrl) {
+        servers.push({
+            name: 'Standard Server',
+            provider: 'standard',
+            iframe_src: primaryEmbedUrl
+        });
+
+        // 2. Query VidBasic ?json endpoint for all iframe mirrors
         try {
-            const embedHtml = await client.getEmbedHtml(primaryEmbedUrl, url);
-            if (embedHtml) {
-                // Find server mirrors from .list-server-items li.linkserver
-                const embedServerMatches = [...embedHtml.matchAll(/<li[^>]*class=["'][^"']*linkserver[^"']*["'][^>]*data-provider=["']?([^"'>\s]+)?["']?[^>]*data-video=["']?([^"'>\s]+)?["']?[^>]*>([\s\S]*?)<\/li>/gi)];
-
-                for (const sm of embedServerMatches) {
-                    const provider = (sm[1] || '').trim();
-                    let videoSrc = (sm[2] || '').trim();
-                    const serverName = sm[3].replace(/<[^>]+>/g, '').trim();
-
-                    if (videoSrc.startsWith('/')) {
-                        const parsedEmbed = new URL(primaryEmbedUrl);
-                        videoSrc = `${parsedEmbed.origin}${videoSrc}`;
+            const jsonUrl = `${primaryEmbedUrl}?json`;
+            const jsonBody = await client.get(jsonUrl, { 'Referer': url });
+            if (jsonBody) {
+                const mirrorMap = JSON.parse(jsonBody);
+                for (const [provider, mirrorUrl] of Object.entries(mirrorMap)) {
+                    if (mirrorUrl && typeof mirrorUrl === 'string') {
+                        const name = provider.charAt(0).toUpperCase() + provider.slice(1);
+                        servers.push({
+                            name,
+                            provider: provider.toLowerCase(),
+                            iframe_src: mirrorUrl
+                        });
                     }
-
-                    // Standard Server: fetch 3rdplayer and decrypt HLS .m3u8
-                    if (videoSrc.includes('3rdplayer.html')) {
-                        try {
-                            const playerHtml = await client.get3rdPlayerHtml(videoSrc, primaryEmbedUrl);
-                            if (playerHtml) {
-                                const cryptoMatch = playerHtml.match(/data-name=["']crypto["'][^>]*data-value=["']([^"']+)["']/i) ||
-                                                    playerHtml.match(/data-value=["']([^"']+)["'][^>]*data-name=["']crypto["']/i);
-                                if (cryptoMatch) {
-                                    const decrypted = decryptVidBasic(cryptoMatch[1]);
-                                    if (decrypted) {
-                                        primaryM3u8 = decrypted;
-                                        servers.push({
-                                            name: serverName,
-                                            provider: provider || 'standard',
-                                            embed_url: videoSrc,
-                                            stream_url: decrypted,
-                                            type: 'hls',
-                                            headers: {
-                                                'Referer': 'https://vidbasic.top/'
-                                            }
-                                        });
-                                        continue;
-                                    }
-                                }
-                            }
-                        } catch (err) {
-                            console.warn(`[Stream] Could not decrypt Standard Server: ${err.message}`);
-                        }
-                    }
-
-                    servers.push({
-                        name: serverName,
-                        provider,
-                        embed_url: videoSrc,
-                        type: 'iframe'
-                    });
                 }
             }
-        } catch (err) {
-            console.warn(`[Stream] Could not inspect embed player ${primaryEmbedUrl}: ${err.message}`);
+        } catch (jsonErr) {
+            // Fallback: parse server mirrors from embed player DOM
+            try {
+                const embedHtml = await client.getEmbedHtml(primaryEmbedUrl, url);
+                if (embedHtml) {
+                    const serverMatches = [...embedHtml.matchAll(/<li[^>]*class=["'][^"']*linkserver[^"']*["'][^>]*data-provider=["']?([^"'>\s]+)?["']?[^>]*data-video=["']?([^"'>\s]+)?["']?[^>]*>([\s\S]*?)<\/li>/gi)];
+                    for (const sm of serverMatches) {
+                        const provider = (sm[1] || '').trim();
+                        let videoSrc = (sm[2] || '').trim();
+                        const serverName = sm[3].replace(/<[^>]+>/g, '').trim();
+
+                        if (videoSrc.startsWith('/')) {
+                            const parsedEmbed = new URL(primaryEmbedUrl);
+                            videoSrc = `${parsedEmbed.origin}${videoSrc}`;
+                        }
+
+                        if (!servers.some(s => s.iframe_src === videoSrc)) {
+                            servers.push({
+                                name: serverName,
+                                provider: provider.toLowerCase(),
+                                iframe_src: videoSrc
+                            });
+                        }
+                    }
+                }
+            } catch {}
         }
     }
 
-    // Fallback: add page-level servers if not already populated
-    if (servers.length === 0 && pageServerMatches.length > 0) {
-        for (const psm of pageServerMatches) {
-            const rawName = psm[3].replace(/<[^>]+>/g, '').trim();
-            let vUrl = psm[2].trim();
-            if (vUrl.startsWith('//')) vUrl = `https:${vUrl}`;
+    // Fallback: extract page-level servers from .muti_link
+    const pageServerMatches = [...epHtml.matchAll(/<li[^>]*class=["']([^"']*)["'][^>]*data-video=["']([^"']+)["'][^>]*>([\s\S]*?)<\/li>/gi)];
+    for (const psm of pageServerMatches) {
+        const rawName = psm[3].replace(/<[^>]+>/g, '').trim();
+        let vUrl = psm[2].trim();
+        if (vUrl.startsWith('//')) vUrl = `https:${vUrl}`;
+        if (!servers.some(s => s.iframe_src === vUrl)) {
             servers.push({
                 name: rawName,
-                provider: psm[1].trim(),
-                embed_url: vUrl,
-                type: 'iframe'
+                provider: psm[1].trim().toLowerCase(),
+                iframe_src: vUrl
             });
         }
     }
@@ -149,10 +122,9 @@ export async function resolveEpisodeStream(episodeSlugOrUrl, client = new HttpCl
         episode_title: episodeTitle,
         episode_slug: episodeSlug,
         episode_url: url,
-        primary_embed_url: primaryEmbedUrl,
-        primary_m3u8: primaryM3u8,
-        servers,
-        subtitles
+        primary_iframe: primaryEmbedUrl,
+        download_url: downloadUrl,
+        servers
     };
 }
 
@@ -182,19 +154,17 @@ if (process.argv[1] && process.argv[1].endsWith('stream.js')) {
     }
 
     console.log(`\n======================================================`);
-    console.log(`        🎬 ASIANC.ID EPISODE STREAM EXTRACTOR        `);
+    console.log(`        🎬 ASIANC.ID EPISODE STREAM & DOWNLOAD       `);
     console.log(`======================================================`);
     console.log(`- Target: ${target}\n`);
 
     resolveEpisodeStream(target).then(res => {
         console.log(`[Stream] ✅ Resolved Episode: "${res.episode_title}" (#${res.episode_number})`);
-        console.log(`- Primary Embed: ${res.primary_embed_url}`);
-        if (res.primary_m3u8) {
-            console.log(`- Direct M3U8:   ${res.primary_m3u8}`);
-        }
+        console.log(`- Primary Iframe: ${res.primary_iframe}`);
+        console.log(`- Download Link:  ${res.download_url || 'Via embed players (Vidhide/Streamwish)'}`);
         console.log(`- Available Servers (${res.servers.length}):`);
         for (const s of res.servers) {
-            console.log(`  * [${s.name}] (${s.provider}): ${s.stream_url || s.embed_url}`);
+            console.log(`  * [${s.name}] (${s.provider}): ${s.iframe_src}`);
         }
         console.log(`======================================================\n`);
         console.log(JSON.stringify(res, null, 2));
