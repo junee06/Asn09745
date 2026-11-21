@@ -59,36 +59,54 @@ node src/indexer.js --resume
 
 ---
 
-### 2. Series Detail & Stream Enrichment
+### 2. Series Detail Enrichment (Metadata & Episode Index)
+
+Extracts complete drama dossiers (synopsis, trailer URL, genres, poster, full episode listing with canonical links) without making episode stream calls:
 
 ```powershell
-# Test enrichment (5 series):
-npm run enrich:test
+# Full metadata enrichment (blazing fast, skips episode stream requests):
+npm run enrich:meta
+# or:
+node src/enricher.js --stream-mode none
 
-# Full enrichment of pending series:
-npm run enrich
+# Test metadata enrichment on 5 series:
+node src/enricher.js --test --stream-mode none
 
 # Enrich a specific drama by slug or URL:
 node src/enricher.js --id "watashi-wo-moratte-tsuioku-hen-2024"
 node src/enricher.js --url "https://asianc.id/drama-detail/a-trap-called-desire-2026"
-
-# Stream extraction modes for episodes:
-# Default: resolve stream for latest episode only (prevents 1,000+ episode bottlenecks)
-node src/enricher.js --stream-mode latest --stream-limit 1
-
-# Resolve stream for episode 1 and latest episode:
-node src/enricher.js --stream-mode first-and-last
-
-# Skip episode stream calls (metadata + full episode links only):
-node src/enricher.js --stream-mode none
-
-# Resolve streams for ALL episodes (use on specific drama or short series):
-node src/enricher.js --id "a-trap-called-desire-2026" --stream-mode all
 ```
 
 ---
 
-### 3. On-Demand Stream Extractor
+### 3. Episode Iframe Streams Extraction
+
+After metadata enrichment, extracts the permanent player embed iframes (Standard Server, Streamwish, Vidhide, Doodstream, Streamtape, Mixdrop) and download links for episodes into the database:
+
+```powershell
+# Test episode iframe extraction (5 episodes):
+npm run episodes:test
+
+# Resolve iframe sources for ALL pending episodes across the database:
+npm run episodes
+# or:
+node src/episodes.js
+
+# Resolve iframe sources for the LATEST episode of each drama (ideal for ongoing series):
+npm run episodes:latest
+# or:
+node src/episodes.js --latest
+
+# Resolve iframe sources for all episodes of a specific drama:
+node src/episodes.js --drama "a-trap-called-desire-2026"
+
+# Batch processing with custom limits:
+node src/episodes.js --batch 100 --delay 250
+```
+
+---
+
+### 4. On-Demand Stream Extractor
 
 Resolves all permanent player iframes and download mirrors for any episode:
 
