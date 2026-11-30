@@ -356,10 +356,31 @@ export async function runEpisodeExtractor() {
                 console.log(`[${i + 1}/${runTasks.length}] ✅ "${drama.title?.slice(0, 25)}..." Ep #${episode.episode_number} (${sCount} servers, DL: ${streamInfo.download_url ? 'YES' : 'NO'})`);
             } else {
                 console.warn(`[${i + 1}/${runTasks.length}] ⚠️ No stream found for "${drama.slug}" Ep #${episode.episode_number}`);
+                writer.add({
+                    drama_id: drama.id,
+                    drama_slug: drama.slug,
+                    drama_title: drama.title,
+                    episode_number: episode.episode_number,
+                    url: episode.url,
+                    stream: null,
+                    status: 'no_stream',
+                    extracted_at: new Date().toISOString()
+                });
                 failedCount++;
             }
         } catch (err) {
             console.error(`[${i + 1}/${runTasks.length}] ❌ Error on "${drama.slug}" Ep #${episode.episode_number}: ${err.message}`);
+            writer.add({
+                drama_id: drama.id,
+                drama_slug: drama.slug,
+                drama_title: drama.title,
+                episode_number: episode.episode_number,
+                url: episode.url,
+                stream: null,
+                status: 'error',
+                error: err.message,
+                extracted_at: new Date().toISOString()
+            });
             failedCount++;
         }
 
